@@ -1,0 +1,326 @@
+/* ---------------------------------------------------------------------------
+   Farmhouse hero – overlay UI
+   Tokens are scoped to the hero so they do not leak into the rest of the site.
+--------------------------------------------------------------------------- */
+.fh-hero {
+  --fh-ink: #1b1e22;
+  --fh-paper: #f2efe7;
+  --fh-accent: #d98b4a;
+  --fh-ease: cubic-bezier(0.2, 0.7, 0.1, 1);
+  background: var(--fh-paper);
+  color: var(--fh-ink);
+  font-family: var(--font-hero-sans), ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.fh-serif {
+  font-family: var(--font-hero-serif), "Times New Roman", serif;
+  font-weight: 400;
+  letter-spacing: -0.012em;
+}
+.fh-mono {
+  font-family: var(--font-hero-mono), ui-monospace, "SFMono-Regular", monospace;
+}
+
+/* layers cross-fade in and out with the experience state */
+.fh-layer {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.5s ease, visibility 0s linear 0.5s;
+}
+.fh-layer[data-on="true"] {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.9s ease 0.1s, visibility 0s;
+}
+.fh-rise {
+  opacity: 0;
+  transform: translate3d(0, 1.4rem, 0);
+  transition: opacity 0.4s ease, transform 0.4s ease;
+}
+.fh-layer[data-on="true"] .fh-rise {
+  opacity: 1;
+  transform: none;
+  transition: opacity 1.1s ease, transform 1.2s var(--fh-ease);
+  transition-delay: calc(var(--d, 0s) + 0.25s);
+}
+.fh-light {
+  color: #fff;
+  text-shadow: 0 1px 1.6rem rgba(8, 12, 6, 0.38);
+}
+.fh-hint {
+  opacity: 0.85;
+  transition: opacity 0.8s ease;
+}
+.fh-hint[data-on="false"] {
+  opacity: 0;
+}
+
+/* drafting sheet */
+.fh-sheet {
+  opacity: 0;
+  transition: opacity 1.8s ease;
+}
+.fh-sheet[data-on="true"] {
+  opacity: 1;
+}
+.fh-grid {
+  background-image:
+    linear-gradient(to right, rgba(27, 30, 34, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(27, 30, 34, 0.06) 1px, transparent 1px),
+    linear-gradient(to right, rgba(27, 30, 34, 0.028) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(27, 30, 34, 0.028) 1px, transparent 1px);
+  background-size: 8rem 8rem, 8rem 8rem, 1.6rem 1.6rem, 1.6rem 1.6rem;
+  background-position: center;
+}
+
+/* scrims: light over sky, dark inside rooms, none on paper */
+.fh-scrim-top::before,
+.fh-scrim-top::after,
+.fh-scrim-corner,
+.fh-scrim-bottom {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 1.2s ease;
+}
+.fh-scrim-top::before {
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0));
+}
+.fh-scrim-top::after {
+  background: linear-gradient(to bottom, rgba(10, 12, 14, 0.55), rgba(10, 12, 14, 0));
+}
+.fh-scrim-bottom {
+  top: auto;
+  background: linear-gradient(to top, rgba(14, 18, 10, 0.62), rgba(14, 18, 10, 0.28) 45%, rgba(14, 18, 10, 0));
+}
+.fh-scrim-corner {
+  inset: auto 0 0 auto;
+  background: radial-gradient(ellipse at 100% 100%, rgba(12, 16, 9, 0.5), rgba(12, 16, 9, 0.22) 45%, rgba(12, 16, 9, 0) 72%);
+}
+.fh-ui[data-tone="day"] .fh-scrim-corner,
+.fh-ui[data-tone="day"] .fh-scrim-top::before,
+.fh-ui[data-tone="room"] .fh-scrim-top::after,
+.fh-ui[data-tone="day"] .fh-scrim-bottom,
+.fh-ui[data-tone="room"] .fh-scrim-bottom {
+  opacity: 1;
+}
+
+.fh-fg {
+  color: var(--fh-ink);
+  transition: color 0.9s ease;
+}
+.fh-ui[data-tone="room"] .fh-fg {
+  color: #fff;
+}
+
+/* links + buttons */
+.fh-link {
+  position: relative;
+  transition: opacity 0.3s ease;
+}
+.fh-link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -0.25em;
+  height: 1px;
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: right;
+  transition: transform 0.5s var(--fh-ease);
+}
+.fh-link:hover::after,
+.fh-link:focus-visible::after {
+  transform: scaleX(1);
+  transform-origin: left;
+}
+.fh-pill {
+  border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+  border-radius: 999px;
+  padding: 0.6em 1.25em;
+  transition: background-color 0.35s ease, border-color 0.35s ease;
+}
+.fh-pill:hover,
+.fh-pill:focus-visible {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-color: currentColor;
+}
+
+/* room index (exterior, right) */
+.fh-room {
+  display: flex;
+  align-items: baseline;
+  gap: 0.9rem;
+  padding: 0.22rem 0;
+  opacity: 0.74;
+  transition: opacity 0.3s ease, transform 0.5s var(--fh-ease);
+}
+.fh-room-name {
+  font-family: var(--font-hero-serif), serif;
+  font-size: 1.55rem;
+  line-height: 1.12;
+}
+.fh-room-no {
+  font-size: 0.68rem;
+  letter-spacing: 0.14em;
+  opacity: 0.7;
+  min-width: 1.4rem;
+  text-align: right;
+}
+.fh-room::before {
+  content: "";
+  align-self: center;
+  width: 0;
+  height: 1px;
+  background: currentColor;
+  transition: width 0.5s var(--fh-ease);
+}
+.fh-room:hover,
+.fh-room:focus-visible,
+.fh-room[data-active="true"] {
+  opacity: 1;
+  transform: translate3d(-0.3rem, 0, 0);
+}
+.fh-room:hover::before,
+.fh-room:focus-visible::before,
+.fh-room[data-active="true"]::before {
+  width: 1.8rem;
+}
+
+.fh-chip {
+  white-space: nowrap;
+  border: 1px solid rgba(255, 255, 255, 0.38);
+  border-radius: 999px;
+  background: rgba(16, 18, 16, 0.34);
+  color: #fff;
+  font-size: 0.86rem;
+  line-height: 1;
+  padding: 0.62em 1em;
+  text-shadow: none;
+  transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
+}
+.fh-chip:hover,
+.fh-chip:focus-visible {
+  background: rgba(16, 18, 16, 0.6);
+  border-color: #fff;
+}
+.fh-chip[data-active="true"] {
+  background: #fff;
+  border-color: #fff;
+  color: var(--fh-ink);
+}
+
+.fh-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6em;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--fh-ink);
+  font-size: 0.9rem;
+  line-height: 1;
+  padding: 0.75em 1.2em;
+  box-shadow: 0 0.4rem 1.6rem rgba(0, 0, 0, 0.16);
+  transition: background-color 0.3s ease, transform 0.4s var(--fh-ease), opacity 0.5s ease, visibility 0s linear 0.5s;
+}
+.fh-back:hover,
+.fh-back:focus-visible {
+  background: #fff;
+  transform: translate3d(-0.15rem, 0, 0);
+}
+
+/* pins that follow 3D anchors (the canvas writes their transform every frame) */
+.fh-anchor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  will-change: transform;
+}
+.fh-pin {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 2.2rem;
+  height: 2.2rem;
+  margin: -1.1rem 0 0 -1.1rem;
+  display: grid;
+  place-items: center;
+}
+.fh-pin-dot {
+  width: 0.62rem;
+  height: 0.62rem;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(27, 30, 34, 0.55), 0 0 0 0.34rem rgba(255, 255, 255, 0.22);
+  transition: transform 0.4s var(--fh-ease), background-color 0.3s ease, box-shadow 0.4s ease;
+}
+.fh-pin-label {
+  position: absolute;
+  left: 1.9rem;
+  top: 50%;
+  transform: translate3d(-0.4rem, -50%, 0);
+  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.95);
+  color: var(--fh-ink);
+  border-radius: 999px;
+  padding: 0.5em 0.95em;
+  font-size: 0.84rem;
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: 0 0.4rem 1.4rem rgba(0, 0, 0, 0.16);
+  transition: opacity 0.3s ease, transform 0.45s var(--fh-ease);
+}
+.fh-pin:hover .fh-pin-dot,
+.fh-pin[data-active="true"] .fh-pin-dot {
+  transform: scale(1.5);
+  background: var(--fh-accent);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.9), 0 0 0 0.5rem rgba(217, 139, 74, 0.26);
+}
+.fh-pin:hover .fh-pin-label,
+.fh-pin[data-active="true"] .fh-pin-label {
+  opacity: 1;
+  transform: translate3d(0, -50%, 0);
+}
+
+.fh-door {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  white-space: nowrap;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--fh-ink);
+  font-size: 0.82rem;
+  line-height: 1;
+  padding: 0.6em 1em;
+  box-shadow: 0 0.4rem 1.4rem rgba(0, 0, 0, 0.2);
+  transition: background-color 0.3s ease, transform 0.4s var(--fh-ease);
+}
+.fh-door:hover,
+.fh-door:focus-visible {
+  background: #fff;
+  transform: translate(-50%, -50%) scale(1.06);
+}
+
+.fh-hero :focus-visible {
+  outline: 2px solid var(--fh-accent);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fh-layer,
+  .fh-rise,
+  .fh-sheet,
+  .fh-room,
+  .fh-pin-dot,
+  .fh-pin-label {
+    transition-duration: 0.01s !important;
+    transition-delay: 0s !important;
+  }
+}
