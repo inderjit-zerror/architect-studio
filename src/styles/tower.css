@@ -1,0 +1,98 @@
+.tw-hero {
+  background: #8fa3ab;
+  color: #fff;
+  font-family: var(--font-hero-sans), system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.tw-serif {
+  font-family: var(--font-hero-serif), Georgia, serif;
+  letter-spacing: -0.01em;
+}
+.tw-mono {
+  font-family: var(--font-hero-mono), ui-monospace, monospace;
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.tw-panel {
+  transition:
+    opacity 0.55s ease,
+    transform 0.55s ease;
+}
+.tw-panel[data-on="false"] {
+  opacity: 0;
+  transform: translateY(10px);
+  pointer-events: none;
+}
+.tw-panel[data-on="true"] {
+  pointer-events: auto;
+}
+.tw-shade {
+  background:
+    linear-gradient(to top, rgba(10, 14, 18, 0.66), rgba(10, 14, 18, 0) 46%),
+    linear-gradient(to bottom, rgba(10, 14, 18, 0.34), rgba(10, 14, 18, 0) 22%);
+}
+.tw-chip {
+  border: 1px solid rgba(255, 255, 255, 0.38);
+  border-radius: 999px;
+  padding: 8px 16px;
+  background: rgba(16, 20, 24, 0.28);
+  backdrop-filter: blur(8px);
+  transition:
+    background 0.25s ease,
+    border-color 0.25s ease;
+}
+.tw-chip:hover,
+.tw-chip[data-on="true"] {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: transparent;
+  color: #14181c;
+}
+.tw-floor {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  height: 19px;
+  opacity: 0.72;
+  text-shadow: 0 0 6px rgba(10, 14, 18, 0.55); /* the rail often sits over bright facade */
+  transition: opacity 0.2s ease;
+}
+.tw-floor i {
+  display: block;
+  height: 1px;
+  width: 14px;
+  background: currentColor;
+  transition: width 0.25s ease;
+}
+.tw-floor:hover,
+.tw-floor[data-on="true"] {
+  opacity: 1;
+}
+.tw-floor:hover i,
+.tw-floor[data-on="true"] i {
+  width: 34px;
+}
+.tw-pin {
+  position: absolute;
+  left: 0;
+  top: 0;
+  white-space: nowrap;
+  will-change: transform;
+}
+.tw-veil {
+  background: #e9edee;
+  color: #14181c;
+  transition: opacity 0.9s ease;
+}
+@media (max-width: 640px) {
+  .tw-floor {
+    height: 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tw-panel,
+  .tw-veil {
+    transition: none;
+  }
+}

@@ -5,23 +5,38 @@ import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import gsap from "gsap";
 import { useHero } from "@/lib/farmhouse/store";
-import { U, rt, srgb, resetUniforms, PAPER, HORIZON, INK, SUN_DIR } from "@/lib/farmhouse/runtime";
+import {
+  U,
+  rt,
+  resetUniforms,
+  toned,
+  PAPER_SCENE,
+  INK_SCENE,
+  FOG_LIN,
+  SUN_DIR,
+  SUN_COLOR,
+  EXPOSURE,
+  INDOOR_EXPOSURE,
+} from "@/lib/farmhouse/runtime";
 import { createSkyMaterial } from "@/lib/farmhouse/materials";
-import { ROOMS, ROOM_BY_ID, FLOOR, WALL_H } from "@/lib/farmhouse/plan";
+import { ROOMS, ROOM_BY_ID, FLOOR, WALL_H, EYE } from "@/lib/farmhouse/plan";
 import { SCREEN, FIRE } from "@/lib/farmhouse/interiors";
+import { createWalkers } from "@/lib/farmhouse/walkers";
 import CameraRig from "./CameraRig";
 
-const PAPER_V = srgb(PAPER);
-const HORIZON_V = srgb(HORIZON);
-const SKY_OUT = new THREE.Color("#e6eef7");
-const SKY_IN = new THREE.Color("#f4eee4");
-const GROUND_OUT = new THREE.Color("#8d8f72");
-// > 1 on purpose: indoors the "ground" term stands in for light bounced up onto the ceiling
-const GROUND_IN = new THREE.Color().setRGB(1.5, 1.4, 1.26);
+const FOG_V = new THREE.Vector3(...FOG_LIN);
+const SUN = new THREE.Color().setRGB(...SUN_COLOR);
+// outdoors: cool sky from above, the lawn's green-brown bounce from below
+const SKY_OUT = new THREE.Color().setRGB(0.56, 0.72, 1.0);
+const GROUND_OUT = new THREE.Color().setRGB(0.3, 0.3, 0.19);
+// indoors both terms stand in for light bounced around warm walls, floors and ceilings
+const SKY_IN = new THREE.Color().setRGB(1.0, 0.95, 0.88);
+const GROUND_IN = new THREE.Color().setRGB(1.0, 0.92, 0.8);
+const _fog = new THREE.Vector3();
 
 /* ------------------------------------------------------------------ sky */
-function Sky() {
-  const material = useMemo(() => createSkyMaterial(), []);
+export function Sky({ tier }) {
+  const material = useMemo(() => createSkyMaterial({ octaves: tier.sky }), [tier]);
   useEffect(() => () => material.dispose(), [material]);
   return (
     <mesh frustumCulled={false} renderOrder={10} material={material}>
@@ -31,43 +46,88 @@ function Sky() {
 }
 
 /* ---------------------------------------------------------------- lights */
-function Lights({ tier }) {
+function Lights({ tier, hdr, env }) {
   const sun = useRef();
   const hemi = useRef();
   const room = useRef();
   const indoors = useRef(0);
+  const probes = useRef(new Map()); // room id -> PMREM render target
+  const gl = useThree((s) => s.gl);
+  const scene = useThree((s) => s.scene);
 
-  useFrame(({ camera, scene }, dt) => {
-    const k = U.uSky.value;
-    const p = U.uPaper.value;
-    p.set(PAPER_V.x + (HORIZON_V.x - PAPER_V.x) * k, PAPER_V.y + (HORIZON_V.y - PAPER_V.y) * k, PAPER_V.z + (HORIZON_V.z - PAPER_V.z) * k);
-    scene.fog?.color.setRGB(p.x, p.y, p.z, THREE.SRGBColorSpace);
+  useFrame(({ camera, scene, gl }, dt) => {
+    // backdrop: drafting paper -> the haze distance fades into, in scene-linear light
+    const p = U.uPaper.value.copy(PAPER_SCENE).lerp(FOG_V, U.uSky.value);
+    // fog is added after a material's own tone mapping, so without the float buffer it needs the mapped colour
+    if (hdr) _fog.copy(p);
+    else toned(p, _fog);
+    scene.fog?.color.setRGB(_fog.x, _fog.y, _fog.z);
 
-    // Outdoors the bounce light is green (lawn); under a ceiling it should be the warm
-    // bounce of floors and walls instead, otherwise white ceilings read olive.
+    // Under a ceiling the light is whatever the room itself bounces around (its own probe),
+    // and the "camera" opens up like a real one: interiors read bright, windows blow out.
     const c = camera.position;
-    const inside = c.y < FLOOR + WALL_H && Math.abs(c.x) < 9 && c.z > -4.5 && c.z < 6.5 ? 1 : 0;
-    indoors.current += (inside - indoors.current) * (1 - Math.exp(-dt * 3.5));
+    const inside = c.y < FLOOR + WALL_H && Math.abs(c.x) < 9 && c.z > -4.5 && c.z < 6.5;
+    indoors.current += ((inside ? 1 : 0) - indoors.current) * (1 - Math.exp(-Math.min(dt, 0.05) * 3.5));
     const w = indoors.current;
+    const probe = inside ? probes.current.get(useHero.getState().room) : null;
     if (hemi.current) {
       hemi.current.groundColor.copy(GROUND_OUT).lerp(GROUND_IN, w);
       hemi.current.color.copy(SKY_OUT).lerp(SKY_IN, w);
-      hemi.current.intensity = (tier.lite ? 1.35 : 0.8) * (1 + w * 0.35);
+      hemi.current.intensity = tier.lite ? 1.15 + w * 0.4 : 0.26 + w * (probe ? -0.1 : 0.5);
     }
-    if (!tier.lite) scene.environmentIntensity = 0.62 - w * 0.3;
+    if (env) {
+      const want = probe ? probe.texture : env.texture;
+      if (scene.environment !== want) scene.environment = want;
+      scene.environmentIntensity = probe ? 0.7 + w * 0.45 : 0.7 - w * 0.25;
+    }
+    gl.toneMappingExposure = EXPOSURE + (INDOOR_EXPOSURE - EXPOSURE) * w;
   });
 
   /* one warm lamp that travels to whichever room is being visited */
   useEffect(() => {
     const L = room.current;
+    const H = hemi.current;
+    const held = probes.current;
+    let pmrem = null;
     let tween;
+
+    /**
+     * Photograph the room from where the visitor will stand and turn it into an environment
+     * map: bright windows, warm floor, the colour of the walls. Lighting the furniture with
+     * that is what makes an interior stop looking like a model. One small capture per room.
+     */
+    const capture = (id) => {
+      if (!env || !id || held.has(id)) return;
+      const r = ROOM_BY_ID[id];
+      pmrem ??= new THREE.PMREMGenerator(gl);
+      const keep = { roof: U.uRoof.value, env: scene.environment, envI: scene.environmentIntensity, hemi: H.intensity };
+      U.uRoof.value = 0;
+      scene.environment = env.texture;
+      scene.environmentIntensity = 0.3; // the open sky does not reach indoor surfaces
+      H.intensity = 0.3;
+      H.color.copy(SKY_IN);
+      H.groundColor.copy(GROUND_IN);
+      const at = new THREE.Vector3(r.spot[0], FLOOR + EYE, r.spot[1]);
+      held.set(id, pmrem.fromScene(scene, 0, 0.05, 80, { size: 128, position: at }));
+      U.uRoof.value = keep.roof;
+      scene.environment = keep.env;
+      scene.environmentIntensity = keep.envI;
+      H.intensity = keep.hemi;
+    };
+
     const apply = (id, instant) => {
       const cfg = id ? ROOM_BY_ID[id].light : { color: "#ffd9ad", intensity: 7, pos: [0.4, 1.6] };
+      const level = cfg.intensity * 0.3;
       tween?.kill();
       const go = () => {
-        L.position.set(cfg.pos[0], FLOOR + 2.2, cfg.pos[1]);
+        L.position.set(cfg.pos[0], FLOOR + 2.15, cfg.pos[1]);
         L.color.set(cfg.color);
-        tween = gsap.to(L, { intensity: cfg.intensity, duration: instant ? 0.01 : 1.4, ease: "power2.out" });
+        // the lamp has moved: its shadows (rendered once, then kept) and the room probe follow
+        L.intensity = level;
+        gl.shadowMap.needsUpdate = true;
+        if (!instant) capture(id);
+        L.intensity = 0;
+        tween = gsap.to(L, { intensity: level, duration: instant ? 0.01 : 1.4, ease: "power2.out" });
       };
       if (instant) go();
       else tween = gsap.to(L, { intensity: 0, duration: 0.7, ease: "power2.in", onComplete: go });
@@ -77,29 +137,127 @@ function Lights({ tier }) {
     return () => {
       unsub();
       tween?.kill();
+      pmrem?.dispose();
+      held.forEach((t) => t.dispose());
+      held.clear();
     };
-  }, []);
+  }, [gl, scene, env]);
 
   return (
     <>
       {/* fog colour follows the paper -> sky cross-fade (see useFrame above) */}
-      <fog attach="fog" args={[PAPER, 60, 220]} />
-      <hemisphereLight ref={hemi} args={["#e6eef7", "#8d8f72", tier.lite ? 1.35 : 0.8]} />
+      <fog attach="fog" args={["#ffffff", 60, 220]} />
+      <hemisphereLight ref={hemi} args={[SKY_OUT, GROUND_OUT, tier.lite ? 1.15 : 0.26]} />
       <directionalLight
         ref={sun}
         position={[SUN_DIR.x * 70, SUN_DIR.y * 70, SUN_DIR.z * 70]}
-        color="#fff0dc"
-        intensity={tier.lite ? 2.6 : 3.1}
+        color={SUN}
+        intensity={tier.lite ? 4.0 : 4.3}
         castShadow
         shadow-mapSize={[tier.shadow, tier.shadow]}
+        shadow-radius={tier.shadow / 560}
         shadow-bias={-0.0004}
-        shadow-normalBias={0.045}
+        shadow-normalBias={0.05}
       >
-        <orthographicCamera attach="shadow-camera" args={[-25, 25, 25, -25, 10, 150]} />
+        <orthographicCamera attach="shadow-camera" args={[-24, 24, 24, -24, 10, 150]} />
       </directionalLight>
-      <pointLight ref={room} intensity={0} distance={12} decay={1.5} />
+      <pointLight
+        ref={room}
+        intensity={0}
+        distance={12}
+        decay={2}
+        castShadow={!tier.lite}
+        shadow-mapSize={[512, 512]}
+        shadow-camera-near={0.3}
+        shadow-camera-far={12}
+        shadow-bias={-0.004}
+        shadow-radius={2.5}
+      />
     </>
   );
+}
+
+/* ----------------------------------------------- screen-space effects */
+/**
+ * Ambient occlusion (contact shadows under eaves, furniture, in corners) and a little
+ * bloom on anything brighter than white. They plug into three's own output pipeline:
+ * the scene is rendered once into a float buffer, the effects run, then it is tone-mapped.
+ */
+export function Effects({ tier, isInside = null }) {
+  const gl = useThree((s) => s.gl);
+  const scene = useThree((s) => s.scene);
+  const camera = useThree((s) => s.camera);
+  const fx = useRef(null);
+
+  useEffect(() => {
+    let alive = true;
+    let ao = null;
+    let bloom = null;
+
+    // the effect code is its own chunk: devices on the lite tier never download it
+    Promise.all([import("n8ao"), tier.bloom ? import("three/examples/jsm/postprocessing/UnrealBloomPass.js") : null])
+      .then(([{ N8AOPostPass }, bloomModule]) => {
+        if (!alive) return;
+        const size = gl.getDrawingBufferSize(new THREE.Vector2());
+        ao = new N8AOPostPass(scene, camera, size.x, size.y);
+        const c = ao.configuration;
+        c.halfRes = tier.ao.halfRes;
+        c.aoSamples = tier.ao.samples;
+        c.denoiseSamples = tier.ao.denoise;
+        c.denoiseRadius = 10;
+        c.aoRadius = 1.15; // metres
+        c.distanceFalloff = 1.0;
+        c.intensity = 0;
+        c.gammaCorrection = false;
+        // n8ao speaks the pmndrs pass protocol; three's renderer.setEffects() wants (write, read)
+        const pass = ao;
+        const aoFx = {
+          enabled: false,
+          needsSwap: true,
+          needsDepthTexture: true,
+          setDepthTexture: (t) => pass.setDepthTexture(t),
+          setSize: (w, h) => pass.setSize(w, h),
+          render: (renderer, write, read) => pass.render(renderer, read, write),
+        };
+        bloom = bloomModule ? new bloomModule.UnrealBloomPass(size.clone(), 0.13, 0.35, 1.5) : null;
+        if (bloom) bloom.enabled = false;
+        gl.setEffects(bloom ? [aoFx, bloom] : [aoFx]);
+        fx.current = { ao, aoFx, bloom, strength: -1 };
+        rt.lean = () => {
+          gl.setEffects([]);
+          fx.current = null;
+        };
+        rt.wake?.();
+      })
+      .catch((err) => console.warn("[farmhouse] screen-space effects unavailable", err));
+
+    return () => {
+      alive = false;
+      rt.lean = null;
+      fx.current = null;
+      gl.setEffects([]);
+      ao?.dispose();
+      bloom?.dispose();
+    };
+  }, [gl, scene, camera, tier]);
+
+  useFrame(({ camera }) => {
+    const f = fx.current;
+    if (!f) return;
+    // flat drafting paper must stay flat: the effects fade in with the real materials
+    const k = THREE.MathUtils.smoothstep(U.uReveal.value, 0.12, 0.85);
+    // corners are tighter indoors than under the open sky
+    const inside = (isInside ? isInside(camera) : camera.position.y < FLOOR + WALL_H) ? 1 : 0;
+    const strength = Math.round(k * (inside ? 3.4 : 2.2) * 50) / 50;
+    if (strength !== f.strength) {
+      f.strength = strength;
+      f.ao.configuration.intensity = strength;
+      f.ao.configuration.aoRadius = inside ? 0.8 : 1.15;
+      f.aoFx.enabled = strength > 0;
+      if (f.bloom) f.bloom.enabled = strength > 0;
+    }
+  });
+  return null;
 }
 
 /* ---------------------------------------------------------- sketch lines */
@@ -137,20 +295,21 @@ const LINE_FRAG = /* glsl */ `
     if (vT > reach) discard;
     if (vY < uReveal * 11.0 - 0.85) discard; // the reveal front erases the pencil work
     gl_FragColor = vec4(uColor, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
 function SketchLines({ geometry }) {
   const mats = useMemo(() => {
-    const ink = srgb(INK);
-    const soft = ink.clone().lerp(PAPER_V, 0.5);
+    const ink = INK_SCENE;
+    const soft = ink.clone().lerp(PAPER_SCENE, 0.3);
     const make = (seed, wobble, color) =>
       new THREE.ShaderMaterial({
         vertexShader: LINE_VERT,
         fragmentShader: LINE_FRAG,
         uniforms: { uDraw: U.uDraw, uReveal: U.uReveal, uSeed: { value: seed }, uWobble: { value: wobble }, uColor: { value: color } },
         fog: false,
-        toneMapped: false,
       });
     return [make(1.0, 0.012, ink), make(7.3, 0.05, soft)];
   }, []);
@@ -174,7 +333,6 @@ function GameScreen() {
     () =>
       new THREE.ShaderMaterial({
         uniforms: { uTime: U.uTime },
-        toneMapped: false,
         fog: false,
         vertexShader: /* glsl */ `
           varying vec2 vUv;
@@ -228,7 +386,10 @@ function GameScreen() {
             col = mix(col, vec3(1.0, 0.85, 0.3), tag * 0.9);
             col *= 0.93 + 0.07 * sin(vUv.y * 620.0);
             col *= 1.0 - 0.22 * dot(p * 0.5, p * 0.5);
-            gl_FragColor = vec4(col, 1.0);
+            // an emissive panel: brighter than anything lit by the room around it
+            gl_FragColor = vec4(pow(col, vec3(2.2)) * 2.4, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
           }
         `,
       }),
@@ -251,7 +412,6 @@ function Fire() {
         transparent: true,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
-        toneMapped: false,
         fog: false,
         vertexShader: /* glsl */ `
           varying vec2 vUv;
@@ -275,7 +435,9 @@ function Fire() {
             float body = 1.0 - (abs(x) * (1.25 + y * 1.9) + y * (1.25 - tongues * 0.4) - nz * 0.8 + 0.12);
             float a = smoothstep(0.0, 0.42, body) * smoothstep(0.0, 0.07, y) * smoothstep(0.9, 1.0, uReveal);
             vec3 col = mix(vec3(1.0, 0.27, 0.03), vec3(1.0, 0.83, 0.4), smoothstep(0.22, 0.85, body));
-            gl_FragColor = vec4(col * a * 1.15, a);
+            gl_FragColor = vec4(pow(col, vec3(2.2)) * a * 3.4, a);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
           }
         `,
       }),
@@ -301,7 +463,6 @@ function RoomVolumes() {
         depthTest: false,
         depthWrite: false,
         side: THREE.DoubleSide,
-        toneMapped: false,
         fog: false,
         uniforms: { uOpacity: GLOW_OPACITY },
         vertexShader: /* glsl */ `
@@ -315,7 +476,9 @@ function RoomVolumes() {
             vec3 a = abs(vP);
             float second = a.x + a.y + a.z - max(a.x, max(a.y, a.z)) - min(a.x, min(a.y, a.z));
             float edge = smoothstep(0.468, 0.497, second);
-            gl_FragColor = vec4(vec3(1.0, 0.72, 0.38), (0.085 + edge * 0.75) * uOpacity);
+            gl_FragColor = vec4(vec3(1.25, 0.62, 0.2), (0.085 + edge * 0.75) * uOpacity);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
           }
         `,
       }),
@@ -423,8 +586,38 @@ function PinProjector() {
   return null;
 }
 
+/* ------------------------------------------- life in the garden */
+function Walkers({ tier, decal }) {
+  const group = useRef();
+  const walkers = useRef(null);
+
+  useEffect(() => {
+    const g = group.current;
+    const w = createWalkers(tier, decal);
+    g.add(w.root);
+    walkers.current = w;
+    return () => {
+      walkers.current = null;
+      rt.strolling = false;
+      g.remove(w.root);
+      w.dispose();
+    };
+  }, [tier, decal]);
+
+  useFrame((_, dt) => {
+    const w = walkers.current;
+    if (!w) return;
+    const s = useHero.getState();
+    // on-demand devices only keep them walking while the garden is what is on screen
+    const moving = U.uLife.value > 0 && (!rt.idle || (s.view === "exterior" && !s.flying));
+    rt.strolling = moving;
+    w.update(Math.min(dt, 0.1), moving);
+  });
+  return <group ref={group} />;
+}
+
 /* ------------------------------------------------------- intro timeline */
-function Intro() {
+function Intro({ tier }) {
   const frames = useRef(0);
   const tl = useRef(null);
   const shadows = useRef(null); // "live" | "frozen" – applied on the next frame
@@ -433,7 +626,7 @@ function Intro() {
     const hero = useHero.getState();
     const setup = () => {
       resetUniforms();
-      Object.assign(rt.intro, { theta: -0.42, phi: 1.2, zoom: 1.14 });
+      Object.assign(rt.intro, { theta: -0.42, phi: 1.2, zoom: 0.52 });
       shadows.current = "live";
     };
     setup();
@@ -442,19 +635,22 @@ function Intro() {
     t.call(() => useHero.getState().setPhase("sketch"), null, 0);
     t.to(U.uDraw, { value: 1, duration: 4.6, ease: "power1.inOut" }, 0.2);
     t.to(U.uHatch, { value: 1, duration: 1.5, ease: "power1.inOut" }, 3.1);
-    t.to(rt.intro, { theta: 0.6, phi: 1.285, zoom: 1, duration: 9.0, ease: "power2.inOut" }, 0);
+    // drawn up close, then the camera pulls back to show the house in its garden
+    t.to(rt.intro, { theta: -0.16, phi: 1.26, zoom: 0.6, duration: 5.4, ease: "power1.inOut" }, 0);
+    t.to(rt.intro, { theta: 0.1, phi: 1.44, zoom: 1, duration: 4.4, ease: "power2.inOut" }, 5.0);
     t.addLabel("reveal", 5.2);
     t.call(() => useHero.getState().setPhase("reveal"), null, "reveal");
     t.to(U.uReveal, { value: 1, duration: 3.7, ease: "power2.inOut" }, "reveal");
     t.to(U.uSky, { value: 1, duration: 2.7, ease: "sine.inOut" }, "reveal+=0.7");
     t.to(U.uGrow, { value: 1, duration: 3.1, ease: "power1.out" }, "reveal+=0.6");
+    t.to(U.uLife, { value: 1, duration: 1.5, ease: "power1.inOut" }, "reveal+=2.9");
     t.call(
       () => {
         useHero.getState().setPhase("ready");
         shadows.current = "frozen"; // the scene is static from here on
       },
       null,
-      "reveal+=3.85",
+      "reveal+=4.45",
     );
     t.eventCallback("onUpdate", () => {
       if (rt.progressEl) rt.progressEl.textContent = String(Math.round(U.uDraw.value * 100)).padStart(2, "0");
@@ -482,9 +678,12 @@ function Intro() {
   useFrame(({ gl }) => {
     // let a few frames render (shader compile, texture upload) before the pencil moves
     if (frames.current++ === 3) tl.current?.play();
-    // the shadow map only needs redrawing while things grow; afterwards it is rendered once and kept
-    if (shadows.current) {
-      gl.shadowMap.autoUpdate = shadows.current === "live";
+    // The shadow map only needs redrawing while things grow, and even then every other frame
+    // is plenty (every third on the lite tier). Afterwards it is rendered once and kept.
+    gl.shadowMap.autoUpdate = false;
+    if (shadows.current === "live") {
+      if (frames.current % (tier.lite ? 3 : 2) === 0) gl.shadowMap.needsUpdate = true;
+    } else if (shadows.current === "frozen") {
       gl.shadowMap.needsUpdate = true;
       shadows.current = null;
     }
@@ -493,7 +692,7 @@ function Intro() {
 }
 
 /* ---------------------------------------------------------------- world */
-export default function World({ assets }) {
+export default function World({ assets, hdr }) {
   const { tier, meshes, lines, trees, blades, ground, materials, env } = assets;
   const get = useThree((s) => s.get);
 
@@ -510,8 +709,9 @@ export default function World({ assets }) {
     <>
       {/* image-based light baked from the procedural sky (skipped on the lite tier) */}
       {env && <primitive attach="environment" object={env.texture} />}
-      <Sky />
-      <Lights tier={tier} />
+      <Sky tier={tier} />
+      <Lights tier={tier} hdr={hdr} env={env} />
+      {hdr && <Effects tier={tier} />}
 
       {/* ground */}
       <mesh geometry={ground} material={materials.ground} receiveShadow />
@@ -532,7 +732,8 @@ export default function World({ assets }) {
       <RoomVolumes />
       <CameraRig />
       <PinProjector />
-      <Intro />
+      <Walkers tier={tier} decal={materials.get("site", "decal").map} />
+      <Intro tier={tier} />
     </>
   );
 }

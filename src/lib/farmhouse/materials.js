@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { U, PAPER, HORIZON, ZENITH, srgb, SUN_DIR } from "./runtime";
+import { U, HORIZON_LIN, ZENITH_LIN, FOG_LIN, SUN_DIR, SUN_COLOR } from "./runtime";
 
 /* ---------------------------------------------------------------------------
  * Shader patch shared by every surface of the house.
@@ -11,7 +11,9 @@ import { U, PAPER, HORIZON, ZENITH, srgb, SUN_DIR } from "./runtime";
  *  3. ROOF    – roof + ceiling can dissolve so the camera can drop into a room.
  *
  * It is injected into the stock three.js materials with onBeforeCompile, so we
- * keep their lighting, shadows, fog and tone mapping for free.
+ * keep their lighting, shadows, fog and tone mapping for free. The paper is written
+ * in scene-linear light just before tone mapping, so it looks identical whether the
+ * material tone-maps itself (lite tier) or the frame is tone-mapped at the very end.
  * ------------------------------------------------------------------------ */
 
 const PARS_F = /* glsl */ `
@@ -20,6 +22,7 @@ uniform float uHatch;
 uniform float uRoof;
 uniform float uPx;
 uniform vec3 uPaper;
+uniform vec3 uPaperDark;
 uniform vec3 uSun;
 varying vec3 vWPos;
 varying vec3 vWNrm;
@@ -40,15 +43,40 @@ const ROOF_DISCARD = /* glsl */ `
 
 const GROUND_TINT = /* glsl */ `
 #ifdef FH_GROUND
-  diffuseColor.rgb *= 0.84 + 0.3 * fhNoise(vWPos.xz * 0.12);
-  diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.12, 1.05, 0.74), fhNoise(vWPos.xz * 0.04 + 9.0) * 0.55);
+  {
+    // a lawn is never one green: broad patches, drier spots, and darker damp ground near the walls
+    vec2 gp = vWPos.xz;
+    float gBroad = fhNoise(gp * 0.045 + 3.1);
+    float gMid = fhNoise(gp * 0.17 + 11.0);
+    float gFine = fhNoise(gp * 1.9);
+    diffuseColor.rgb *= 0.74 + 0.34 * gMid + 0.16 * gFine;
+    diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.34, 1.14, 0.62), smoothstep(0.52, 0.86, gBroad) * 0.55);
+    diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.72, 0.86, 0.78), smoothstep(0.5, 0.12, gBroad) * 0.5);
+    // inside the paddock the lawn is mown in alternating passes; outside it is left rough
+    vec2 gIn = smoothstep(vec2(19.6, 18.9), vec2(18.4, 17.7), abs(gp - vec2(0.0, 3.5)));
+    float gMown = gIn.x * gIn.y;
+    float gStripe = smoothstep(-0.25, 0.25, sin((gp.x * 0.86 + gp.y * 0.5) * 2.2));
+    diffuseColor.rgb *= 1.0 + gMown * (gStripe - 0.5) * 0.2;
+    diffuseColor.rgb = mix(diffuseColor.rgb * vec3(1.12, 1.04, 0.8), diffuseColor.rgb, 0.45 + 0.55 * gMown);
+    // soft contact darkening where the lawn meets the house and the deck
+    vec2 gq = abs(gp - vec2(0.0, 1.0)) - vec2(9.15, 5.6);
+    float gd = length(max(gq, 0.0)) + min(max(gq.x, gq.y), 0.0);
+    diffuseColor.rgb *= 0.5 + 0.5 * smoothstep(-0.2, 1.5, gd);
+    // the lawn thins out into rougher, paler field grass far from the house
+    float gFar = smoothstep(24.0, 60.0, length(gp));
+    diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.18, 1.08, 0.74), gFar * 0.6);
+    // beyond the trees the land is a patchwork of pasture, some of it cut, some left long
+    float gField = sin(gp.x * 0.023 + 1.3) * sin(gp.y * 0.019 + 0.4) + 0.5 * sin(gp.x * 0.011 - gp.y * 0.015);
+    diffuseColor.rgb *= 1.0 + smoothstep(45.0, 110.0, length(gp)) * gField * 0.16;
+  }
 #endif
 `;
 
 const REVEAL = /* glsl */ `
 {
   #ifdef FH_GROUND
-    float fhFront = uReveal * uReveal * 210.0 - 1.5;
+    // same pace across the garden as before, then it races out to the horizon
+    float fhFront = uReveal * uReveal * 210.0 + pow(uReveal, 8.0) * 380.0 - 1.5;
     float fhCoord = length(vWPos.xz) + (fhNoise(vWPos.xz * 0.5) - 0.5) * 3.0;
     float fhBand = 0.8;
   #else
@@ -66,14 +94,14 @@ const REVEAL = /* glsl */ `
     vec2 fc = gl_FragCoord.xy / uPx;
     float h1 = 1.0 - smoothstep(0.09, 0.2, abs(fract((fc.x + fc.y) / 7.0) - 0.5));
     float h2 = 1.0 - smoothstep(0.09, 0.2, abs(fract((fc.x - fc.y) / 7.0) - 0.5));
-    float fhHatch = (h1 * smoothstep(0.08, 0.5, fhDark) * 0.2 + h2 * smoothstep(0.7, 1.0, fhDark) * 0.15) * uHatch;
-    gl_FragColor = vec4(mix(gl_FragColor.rgb, uPaper * (1.0 - fhHatch), fhK), mix(gl_FragColor.a, 1.0, fhK));
+    float fhHatch = (h1 * smoothstep(0.08, 0.5, fhDark) * 0.57 + h2 * smoothstep(0.7, 1.0, fhDark) * 0.43) * uHatch;
+    gl_FragColor = vec4(mix(gl_FragColor.rgb, uPaper * mix(vec3(1.0), uPaperDark, fhHatch), fhK), mix(gl_FragColor.a, 1.0, fhK));
   }
   float fhEdge = (1.0 - smoothstep(0.0, fhBand, abs(fhCoord - fhFront))) * step(0.004, uReveal) * step(uReveal, 0.99);
-  gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(1.0, 0.95, 0.82), fhEdge * 0.8);
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(2.3, 2.0, 1.45), fhEdge * 0.8);
   #ifdef FH_ROOF
     float fhRe = (1.0 - smoothstep(uRoof * 1.03, uRoof * 1.03 + 0.07, fhDn)) * step(0.001, uRoof);
-    gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(1.0, 0.95, 0.85), fhRe * 0.7);
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(2.0, 1.75, 1.3), fhRe * 0.7);
   #endif
 }
 `;
@@ -89,6 +117,7 @@ export function patchReveal(mat, { roof = false, ground = false, glass = false }
     s.uniforms.uRoof = U.uRoof;
     s.uniforms.uPx = U.uPx;
     s.uniforms.uPaper = U.uPaper;
+    s.uniforms.uPaperDark = U.uPaperDark;
     s.uniforms.uSun = U.uSun;
     s.vertexShader = s.vertexShader
       .replace("#include <common>", "#include <common>\nvarying vec3 vWPos;\nvarying vec3 vWNrm;")
@@ -100,7 +129,7 @@ export function patchReveal(mat, { roof = false, ground = false, glass = false }
       .replace("#include <common>", "#include <common>\n" + PARS_F)
       .replace("#include <clipping_planes_fragment>", "#include <clipping_planes_fragment>\n" + ROOF_DISCARD)
       .replace("#include <map_fragment>", "#include <map_fragment>\n" + GROUND_TINT)
-      .replace("#include <dithering_fragment>", "#include <dithering_fragment>\n" + REVEAL);
+      .replace("#include <tonemapping_fragment>", REVEAL + "\n#include <tonemapping_fragment>");
   };
   mat.customProgramCacheKey = () => "fh-reveal";
   return mat;
@@ -110,14 +139,16 @@ export function patchReveal(mat, { roof = false, ground = false, glass = false }
  * Foliage: grows from its root with uGrow, sways with uTime, and (optionally)
  * dithers away when the camera gets very close so leaves never slap the lens.
  * ------------------------------------------------------------------------ */
-export function patchFoliage(mat, { fade = false, up = false } = {}) {
+export function patchFoliage(mat, { fade = false, up = false, leaf = false } = {}) {
   mat.onBeforeCompile = (s) => {
     s.uniforms.uGrow = U.uGrow;
     s.uniforms.uTime = U.uTime;
+    s.uniforms.uWind = U.uWind;
+    s.uniforms.uSunColor = U.uSunColor;
     s.vertexShader = s.vertexShader
       .replace(
         "#include <common>",
-        "#include <common>\nattribute vec4 aBase;\nattribute float aSway;\nuniform float uGrow;\nuniform float uTime;\nvarying float vFhDist;",
+        "#include <common>\nattribute vec4 aBase;\nattribute float aSway;\nuniform float uGrow;\nuniform float uTime;\nuniform float uWind;\nvarying float vFhDist;",
       )
       .replace(
         "#include <begin_vertex>",
@@ -126,7 +157,7 @@ export function patchFoliage(mat, { fade = false, up = false } = {}) {
         float fhG = clamp((uGrow * 1.7 - aBase.w) / 0.7, 0.0, 1.0);
         fhG = 1.0 - pow(1.0 - fhG, 3.0);
         transformed = aBase.xyz + (transformed - aBase.xyz) * fhG;
-        float fhW = aSway * fhG;
+        float fhW = aSway * fhG * uWind;
         transformed.x += sin(uTime * 1.25 + position.x * 0.9 + position.y * 1.3) * 0.07 * fhW;
         transformed.z += cos(uTime * 1.05 + position.z * 0.8 + position.y * 1.1) * 0.06 * fhW;
         transformed.y += sin(uTime * 1.7 + position.x * 1.7 + position.z * 1.3) * 0.025 * fhW;
@@ -139,6 +170,23 @@ export function patchFoliage(mat, { fade = false, up = false } = {}) {
         "#include <normal_fragment_begin>",
         "#include <normal_fragment_begin>\n#ifdef DOUBLE_SIDED\n  normal *= faceDirection;\n#endif",
       );
+    }
+    if (leaf) {
+      // thin leaves let sunlight through: lift the side facing away from the sun with a warm, saturated glow
+      s.fragmentShader = s.fragmentShader
+        .replace("#include <common>", "#include <common>\nuniform vec3 uSunColor;")
+        .replace(
+          "#include <lights_fragment_end>",
+          /* glsl */ `#include <lights_fragment_end>
+          #if NUM_DIR_LIGHTS > 0
+          {
+            float fhBackLit = clamp(-dot(normal, directionalLights[0].direction) * 0.6 + 0.4, 0.0, 1.0);
+            float fhThrough = pow(clamp(dot(normalize(vViewPosition), -directionalLights[0].direction), 0.0, 1.0), 2.0);
+            vec3 fhTint = diffuseColor.rgb * vec3(1.25, 1.2, 0.5);
+            reflectedLight.directDiffuse += fhTint * uSunColor * fhBackLit * (0.16 + 0.7 * fhThrough);
+          }
+          #endif`,
+        );
     }
     if (fade) {
       s.fragmentShader = s.fragmentShader
@@ -153,7 +201,22 @@ export function patchFoliage(mat, { fade = false, up = false } = {}) {
         );
     }
   };
-  mat.customProgramCacheKey = () => `fh-foliage-${fade}-${up}`;
+  mat.customProgramCacheKey = () => `fh-foliage-${fade}-${up}-${leaf}`;
+  return mat;
+}
+
+/** Figures in the garden appear with a fine dither once the model is fully revealed. */
+export function patchLife(mat) {
+  mat.onBeforeCompile = (s) => {
+    s.uniforms.uLife = U.uLife;
+    s.fragmentShader = s.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform float uLife;")
+      .replace(
+        "#include <clipping_planes_fragment>",
+        "#include <clipping_planes_fragment>\nif (fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453) >= uLife) discard;",
+      );
+  };
+  mat.customProgramCacheKey = () => "fh-life";
   return mat;
 }
 
@@ -162,7 +225,8 @@ export function patchFoliage(mat, { fade = false, up = false } = {}) {
  * ------------------------------------------------------------------------ */
 const DEFS = {
   siding: { tex: "siding", rough: 0.86, metal: 0, n: 0.9 },
-  roof: { tex: "roof", rough: 0.56, metal: 0.35, n: 0.55, env: 1.0 },
+  roof: { tex: "roof", rough: 0.46, metal: 0.22, n: 0.6, env: 0.75 },
+  gravel: { tex: "gravel", rough: 1, metal: 0, n: 1.1, env: 0.3 },
   stone: { tex: "stone", rough: 0.93, metal: 0, n: 1.2 },
   plaster: { tex: "plaster", rough: 0.95, metal: 0, n: 0.16 },
   planks: { tex: "planks", rough: 0.5, metal: 0, n: 0.8 },
@@ -203,24 +267,26 @@ export function createMaterials(tier, tex) {
     }
 
     if (key === "glow") {
-      m = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+      // emitters (bulbs, LED strips): well above 1.0 so they clip to white and feed the bloom
+      m = new THREE.MeshBasicMaterial({ vertexColors: true });
+      m.color.setScalar(2.4);
     } else if (key === "glass") {
       m = lite
         ? new THREE.MeshBasicMaterial({ color: "#bcd3de", transparent: true, opacity: 0.26, depthWrite: false })
         : new THREE.MeshStandardMaterial({
             color: "#93a8b3",
-            metalness: 0.88,
-            roughness: 0.05,
+            metalness: 0.7,
+            roughness: 0.09,
             transparent: true,
-            opacity: 0.34,
-            envMapIntensity: 1.7,
+            opacity: 0.46,
+            envMapIntensity: 2.3,
             depthWrite: false,
           });
       patchReveal(m, { roof, glass: true });
       cache.set(id, m);
       return m;
     } else if (key === "leaf") {
-      const opts = { map: tex.leaf.map, alphaTest: 0.5, side: THREE.DoubleSide, vertexColors: true };
+      const opts = { map: tex.leaf.map, alphaTest: 0.4, alphaToCoverage: true, side: THREE.DoubleSide, vertexColors: true };
       m = lite ? new THREE.MeshLambertMaterial(opts) : new THREE.MeshStandardMaterial({ ...opts, roughness: 0.8 });
     } else {
       const d = DEFS[key];
@@ -255,13 +321,15 @@ export function createMaterials(tier, tex) {
 
   const leaves = (() => {
     // tree cards are emitted with both windings and outward normals, so single-sided is correct here
-    const opts = { map: tex.leaf.map, alphaTest: 0.48, vertexColors: true };
+    // alpha-to-coverage lets the MSAA samples resolve leaf edges instead of hard-cutting them
+    const opts = { map: tex.leaf.map, alphaTest: 0.36, alphaToCoverage: true, vertexColors: true };
     const m = lite
       ? new THREE.MeshLambertMaterial(opts)
       : new THREE.MeshStandardMaterial({ ...opts, roughness: 0.85, metalness: 0, envMapIntensity: 0.5 });
-    return patchFoliage(m, { fade: true });
+    return patchFoliage(m, { fade: true, leaf: true });
   })();
-  const leavesDepth = patchFoliage(new THREE.MeshDepthMaterial(), {});
+  // shadows are cast by the leaves themselves, not by the cards they are painted on
+  const leavesDepth = patchFoliage(new THREE.MeshDepthMaterial({ map: tex.leaf.map, alphaTest: 0.36 }), {});
 
   const bark = (() => {
     const opts = { map: tex.bark.map, vertexColors: true };
@@ -290,22 +358,85 @@ export function createMaterials(tier, tex) {
 }
 
 /* ---------------------------------------------------------------------------
- * Sky: an infinite gradient dome that cross-fades from drafting paper.
- * The same shader (in linear mode) is baked once into the environment map.
+ * Sky: a scene-linear dome (gradient, sun glow, drifting cloud, far tree line)
+ * that cross-fades from drafting paper. The same shader, without the paper and
+ * with the ground below the horizon, is baked once into the environment map.
  * ------------------------------------------------------------------------ */
-export function createSkyMaterial({ linear = false } = {}) {
+const SKY_FRAG = /* glsl */ `
+  uniform float uSky; uniform float uTime;
+  uniform vec3 uPaper0; uniform vec3 uHorizon; uniform vec3 uZenith; uniform vec3 uFog; uniform vec3 uBounce; uniform vec3 uSun; uniform vec3 uSunColor;
+  varying vec3 vDir;
+  float sHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+  float sNoise(vec2 p) {
+    vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(sHash(i), sHash(i + vec2(1.0, 0.0)), f.x), mix(sHash(i + vec2(0.0, 1.0)), sHash(i + vec2(1.0, 1.0)), f.x), f.y);
+  }
+  float sFbm(vec2 p) {
+    float a = 0.5; float v = 0.0;
+    for (int i = 0; i < SKY_OCTAVES; i++) { v += a * sNoise(p); p = p * 2.03 + 17.0; a *= 0.5; }
+    return v;
+  }
+  void main() {
+    vec3 d = normalize(vDir);
+    float h = max(d.y, 0.0);
+    float sd = max(dot(d, uSun), 0.0);
+
+    // clear-sky gradient: pale and hazy at the horizon, deep overhead, brighter toward the sun
+    vec3 col = mix(uHorizon, uZenith, pow(smoothstep(0.0, 0.62, h), 0.52));
+    col *= 1.0 + 0.3 * pow(sd, 3.0);
+    col += uSunColor * (pow(sd, 24.0) * 0.16 + pow(sd, 260.0) * 1.1);
+
+    // high thin cloud on a flat layer, lit by the sun, thinning toward the zenith and horizon
+    vec2 cp = d.xz / (d.y + 0.11) * 1.15 + vec2(uTime * 0.004, uTime * 0.0015);
+    float cl = sFbm(cp) * 0.62 + sFbm(cp * 2.7 + 4.0) * 0.38;
+    float cover = smoothstep(0.5, 0.78, cl) * smoothstep(0.015, 0.16, d.y) * (1.0 - 0.45 * smoothstep(0.5, 1.0, d.y));
+    vec3 cloud = mix(vec3(0.82, 0.86, 0.93), vec3(1.12, 1.07, 0.98), smoothstep(0.55, 0.9, cl)) * (0.86 + 0.5 * pow(sd, 2.0));
+    col = mix(col, cloud, cover * 0.9);
+
+    #ifdef SKY_ENV
+      // what the lawn sends back up: this is the bounce light under eaves and on ceilings
+      col = mix(col, uBounce, smoothstep(0.02, -0.12, d.y));
+      col += uSunColor * smoothstep(0.9988, 0.9996, sd) * 9.0;
+      gl_FragColor = vec4(col, 1.0);
+    #else
+      // the land beyond the paddock, in three receding layers: blue hills, a wooded ridge,
+      // then the near tree line that the lawn's own haze runs into
+      float az = atan(d.z, d.x);
+      float hills = 0.03 + 0.032 * sNoise(vec2(az * 4.0, 2.0)) + 0.012 * sNoise(vec2(az * 15.0, 9.0));
+      float fHills = smoothstep(hills + 0.003, hills - 0.003, d.y);
+      col = mix(col, mix(vec3(0.2, 0.29, 0.4), uHorizon, 0.5), fHills * 0.9);
+      float ridge = 0.016 + 0.014 * sNoise(vec2(az * 11.0, 1.0)) + 0.008 * sNoise(vec2(az * 37.0, 7.0)) + 0.003 * sNoise(vec2(az * 140.0, 3.0));
+      float fRidge = smoothstep(ridge + 0.002, ridge - 0.002, d.y);
+      col = mix(col, mix(vec3(0.07, 0.13, 0.1), uHorizon, 0.42), fRidge * 0.95);
+      float trees = 0.007 + 0.014 * sNoise(vec2(az * 60.0, 4.0)) + 0.008 * sNoise(vec2(az * 210.0, 8.0)) + 0.003 * sNoise(vec2(az * 600.0, 2.0));
+      float fTrees = smoothstep(trees + 0.0012, trees - 0.0012, d.y);
+      col = mix(col, mix(vec3(0.035, 0.07, 0.035), uFog, 0.45 + 0.25 * sNoise(vec2(az * 31.0, 5.0))), fTrees);
+      col = mix(col, uFog, smoothstep(0.003, -0.004, d.y));
+      float tree = max(fHills, max(fRidge, fTrees));
+      col += uSunColor * smoothstep(0.99935, 0.9997, sd) * 14.0 * (1.0 - tree);
+      gl_FragColor = vec4(mix(uPaper0, col, uSky), 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    #endif
+  }
+`;
+
+export function createSkyMaterial({ env = false, octaves = 4, bounce = [0.085, 0.105, 0.05] } = {}) {
   return new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
-    toneMapped: false,
+    defines: env ? { SKY_ENV: "", SKY_OCTAVES: 3 } : { SKY_OCTAVES: octaves },
     uniforms: {
-      uSky: linear ? { value: 1 } : U.uSky,
-      uLinear: { value: linear ? 1 : 0 },
-      uPaper0: { value: srgb(PAPER) },
-      uHorizon: { value: srgb(HORIZON) },
-      uZenith: { value: srgb(ZENITH) },
+      uSky: env ? { value: 1 } : U.uSky,
+      uTime: env ? { value: 0 } : U.uTime,
+      uPaper0: U.uPaper0,
+      uHorizon: { value: new THREE.Vector3(...HORIZON_LIN) },
+      uZenith: { value: new THREE.Vector3(...ZENITH_LIN) },
+      uFog: { value: new THREE.Vector3(...FOG_LIN) },
+      uBounce: { value: new THREE.Vector3(...bounce) }, // what the ground sends back up into the reflections
       uSun: { value: SUN_DIR.clone() },
+      uSunColor: { value: new THREE.Vector3(...SUN_COLOR) },
     },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
@@ -315,39 +446,19 @@ export function createSkyMaterial({ linear = false } = {}) {
         gl_Position = p.xyww;
       }
     `,
-    fragmentShader: /* glsl */ `
-      uniform float uSky; uniform float uLinear;
-      uniform vec3 uPaper0; uniform vec3 uHorizon; uniform vec3 uZenith; uniform vec3 uSun;
-      varying vec3 vDir;
-      void main() {
-        vec3 d = normalize(vDir);
-        float h = max(d.y, 0.0);
-        vec3 col = mix(uHorizon, uZenith, pow(smoothstep(0.0, 0.7, h), 0.75));
-        float sd = max(dot(d, uSun), 0.0);
-        col += vec3(1.0, 0.9, 0.72) * (pow(sd, 18.0) * 0.16 + pow(sd, 220.0) * 0.35);
-        if (uLinear > 0.5) {
-          vec3 ground = vec3(0.42, 0.46, 0.34);
-          col = mix(col, ground, smoothstep(0.0, -0.25, d.y));
-          col = pow(col, vec3(2.2));
-          col += vec3(1.0, 0.92, 0.78) * pow(sd, 400.0) * 14.0;
-          gl_FragColor = vec4(col, 1.0);
-        } else {
-          gl_FragColor = vec4(mix(uPaper0, col, uSky), 1.0);
-        }
-      }
-    `,
+    fragmentShader: SKY_FRAG,
   });
 }
 
 /** PMREM environment generated from the procedural sky (no HDR download). */
-export function createEnvironment(renderer) {
+export function createEnvironment(renderer, bounce) {
   const scene = new THREE.Scene();
-  const mat = createSkyMaterial({ linear: true });
+  const mat = createSkyMaterial(bounce ? { env: true, bounce } : { env: true });
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(10, 24, 12), mat);
   mesh.frustumCulled = false;
   scene.add(mesh);
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const rtg = pmrem.fromScene(scene, 0.03);
+  const rtg = pmrem.fromScene(scene, 0.02);
   pmrem.dispose();
   mesh.geometry.dispose();
   mat.dispose();

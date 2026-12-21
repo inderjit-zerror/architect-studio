@@ -20,12 +20,15 @@ const TARGET_BOX = { x: [-9, 9], y: [1.2, 5], z: [-5, 7.5] };
 
 /** frame the whole house for the current aspect ratio */
 function fit(aspect) {
-  const fov = aspect < 0.85 ? 44 : 34;
+  const portrait = aspect < 0.85;
+  const fov = portrait ? 44 : 34;
   const t = Math.tan(THREE.MathUtils.degToRad(fov / 2));
-  // landscape: house + garden; portrait: just the house, so it stays a decent size on phones
-  const radius = clamp(Math.max((aspect < 0.85 ? 21 : 30) / (2 * t * aspect), 17 / (2 * t)), 24, 78);
+  // an establishing shot: the house sits in its garden, roughly a third of the frame wide
+  // (portrait screens stay closer so the house is still a decent size on phones)
+  const radius = clamp(Math.max((portrait ? 30 : 62) / (2 * t * aspect), 26 / (2 * t)), 30, 64);
   return { fov, radius };
 }
+const R_MAX = 1.3; // how far past the default view the wheel can pull back
 
 const _v = new THREE.Vector3();
 const _t = new THREE.Vector3();
@@ -194,7 +197,7 @@ export default function CameraRig() {
     };
     const zoom = (factor) => {
       if (st.mode === "orbit") {
-        const next = clamp(st.goal.radius * factor, R_MIN, st.fit.radius * 1.9);
+        const next = clamp(st.goal.radius * factor, R_MIN, st.fit.radius * R_MAX);
         const changed = next !== st.goal.radius;
         st.goal.radius = next;
         return changed;
@@ -204,6 +207,7 @@ export default function CameraRig() {
     };
 
     const down = (e) => {
+      rt.wake?.();
       if (!active()) return;
       try {
         el.setPointerCapture(e.pointerId);
@@ -217,6 +221,7 @@ export default function CameraRig() {
     const move = (e) => {
       const p = st.pointers.get(e.pointerId);
       if (!p || !active()) return;
+      rt.wake?.();
       const dx = e.clientX - p.x;
       const dy = e.clientY - p.y;
       p.x = e.clientX;
@@ -251,6 +256,7 @@ export default function CameraRig() {
     };
     const wheel = (e) => {
       if (!active()) return;
+      rt.wake?.();
       const dy = e.deltaY * (e.deltaMode === 1 ? 16 : 1);
       const changed = zoom(Math.exp(clamp(dy, -240, 240) * 0.0011));
       // at the far limit let the page scroll on instead of trapping the wheel
@@ -288,13 +294,27 @@ export default function CameraRig() {
       st.aspect = aspect;
       st.fit = fit(aspect);
       // keep the same relative zoom when the viewport changes shape
-      st.goal.radius = clamp((st.goal.radius / prev) * st.fit.radius, R_MIN, st.fit.radius * 1.9);
+      st.goal.radius = clamp((st.goal.radius / prev) * st.fit.radius, R_MIN, st.fit.radius * R_MAX);
       if (st.mode === "intro") st.cur.radius = st.goal.radius;
     }
 
     let fov = camera.fov;
     let fogNear = 40;
     let fogFar = 200;
+    let moving = 0;
+
+    if (rt.freecam) {
+      // dev inspection: pin the camera wherever the console asks
+      const f = rt.freecam;
+      camera.position.set(...f.pos);
+      camera.lookAt(_t.set(...f.look));
+      if (f.fov && Math.abs(f.fov - camera.fov) > 0.001) {
+        camera.fov = f.fov;
+        camera.updateProjectionMatrix();
+      }
+      U.uRoof.value = f.roof ?? 0;
+      return;
+    }
 
     if (st.mode === "intro" || st.mode === "orbit") {
       const g = st.goal;
@@ -305,7 +325,7 @@ export default function CameraRig() {
         g.radius = st.fit.radius * rt.intro.zoom;
         Object.assign(c, g);
       } else {
-        if (!useHero.getState().touched) g.theta += dt * 0.022; // idle drift until first touch
+        if (!rt.idle && !useHero.getState().touched) g.theta += dt * 0.022; // idle drift until first touch
         const k = 1 - Math.exp(-dt * 7.5);
         c.theta += (g.theta - c.theta) * k;
         c.phi += (g.phi - c.phi) * k;
@@ -313,6 +333,7 @@ export default function CameraRig() {
         c.tx += (g.tx - c.tx) * k;
         c.ty += (g.ty - c.ty) * k;
         c.tz += (g.tz - c.tz) * k;
+        moving = Math.abs(g.theta - c.theta) + Math.abs(g.phi - c.phi) + Math.abs(g.radius - c.radius) * 0.03 + Math.abs(g.tx - c.tx) + Math.abs(g.ty - c.ty) + Math.abs(g.tz - c.tz);
         // never let the lens end up inside the building
         let n = 0;
         while (insideHouse(orbitPosition(c, _v)) && n++ < 60) c.radius += 0.25;
@@ -321,8 +342,8 @@ export default function CameraRig() {
       orbitPosition(c, camera.position);
       camera.lookAt(_t.set(c.tx, c.ty, c.tz));
       fov = lerp(camera.fov, st.fit.fov, 1 - Math.exp(-dt * 6));
-      fogNear = c.radius + 16;
-      fogFar = c.radius + 165;
+      fogNear = c.radius + 34;
+      fogFar = c.radius + 430;
     } else if (st.mode === "interior") {
       const k = 1 - Math.exp(-dt * 9);
       const l = st.look;
@@ -330,6 +351,7 @@ export default function CameraRig() {
       l.yaw += (g.yaw - l.yaw) * k;
       l.pitch += (g.pitch - l.pitch) * k;
       l.fov += (g.fov - l.fov) * k;
+      moving = Math.abs(g.yaw - l.yaw) + Math.abs(g.pitch - l.pitch) + Math.abs(g.fov - l.fov) * 0.02;
       camera.position.copy(st.spot);
       camera.rotation.set(l.pitch, l.yaw, 0, "YXZ");
       fov = l.fov;
@@ -353,9 +375,12 @@ export default function CameraRig() {
     }
     if (scene.fog) {
       const k = 1 - Math.exp(-dt * 4);
+      moving += Math.abs(fogNear - scene.fog.near) * 0.002;
       scene.fog.near += (fogNear - scene.fog.near) * k;
       scene.fog.far += (fogFar - scene.fog.far) * k;
     }
+    // on-demand devices keep drawing only while the view is still easing into place
+    if (moving > 0.0004) rt.wake?.(120);
 
     // roof + ceiling are only ever open while the camera is above ceiling height
     U.uRoof.value = st.roofBlend * THREE.MathUtils.smoothstep(camera.position.y, FLOOR + 2.1, FLOOR + 2.65);

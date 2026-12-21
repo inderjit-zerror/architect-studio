@@ -155,9 +155,9 @@ const makers = {
         const streak = fbm(n, u * 64, v * 4, 3) - 0.5;
         const blotch = fbm(n2, u * 8, v * 8, 3) - 0.5;
         const c = 58 + streak * 8 + blotch * 13 + seam * 11 - lip * 8;
-        o[0] = c;
-        o[1] = c + 3;
-        o[2] = c + 8;
+        o[0] = c + 10;
+        o[1] = c + 10;
+        o[2] = c + 11;
         o[3] = 0.15 + seam * 0.85;
       },
       opt(3),
@@ -239,10 +239,10 @@ const makers = {
         const wave = fbm(n2, u * 8 + id, v * 32, 2) - 0.5;
         const ring = Math.sin((fy * 3 + wave * 2.2) * 6.2832) * 0.5;
         const gap = Math.max(1 - smooth(0, 0.045, Math.min(fy, 1 - fy)), 1 - smooth(0, 0.004, Math.min(fx, 1 - fx) / 2));
-        const k2 = (0.86 + tone * 0.22) * (1 + grain * 0.26 + ring * 0.05) * (1 - gap * 0.6);
-        o[0] = (206 + hue * 14) * k2;
-        o[1] = 171 * k2;
-        o[2] = (126 - hue * 12) * k2;
+        const k2 = (0.92 + tone * 0.12) * (1 + grain * 0.22 + ring * 0.05) * (1 - gap * 0.42);
+        o[0] = (200 + hue * 12) * k2;
+        o[1] = 174 * k2;
+        o[2] = (140 - hue * 10) * k2;
         o[3] = (1 - gap) * (0.82 + grain * 0.3);
       },
       opt(2.2),
@@ -260,9 +260,9 @@ const makers = {
         const wave = fbm(n2, u * 4, v * 8, 2) - 0.5;
         const ring = Math.sin((v * 20 + wave * 3) * 6.2832) * 0.5;
         const k = 1 + grain * 0.3 + ring * 0.07;
-        o[0] = 208 * k;
-        o[1] = 173 * k;
-        o[2] = 128 * k;
+        o[0] = 202 * k;
+        o[1] = 176 * k;
+        o[2] = 144 * k;
         o[3] = 0.5 + grain * 0.8 + ring * 0.15;
       },
       opt(1.1),
@@ -360,35 +360,23 @@ const makers = {
   },
 
   /** mown meadow */
-  grass(size, opt) {
-    const n = lattice(101, 8);
-    const n2 = lattice(102, 32);
-    const r = mulberry(103);
+  /** pea gravel for the drive */
+  gravel(size, opt) {
+    const n = lattice(131, 64);
+    const n2 = lattice(132, 8);
     return synth(
       size,
       (u, v, o) => {
-        const a = fbm(n, u * 8, v * 8, 4);
-        const b = fbm(n2, u * 64, v * 64, 3);
-        const blade = fbm(n2, u * 128 + 9, v * 32 + 3, 2);
-        const t = clamp01(a * 0.5 + b * 0.3 + blade * 0.3 + (r() - 0.5) * 0.22 - 0.05);
-        let cr, cg, cb;
-        if (t < 0.5) {
-          const k = t * 2;
-          cr = lerp(56, 88, k);
-          cg = lerp(78, 114, k);
-          cb = lerp(40, 56, k);
-        } else {
-          const k = (t - 0.5) * 2;
-          cr = lerp(88, 134, k);
-          cg = lerp(114, 152, k);
-          cb = lerp(56, 84, k);
-        }
-        o[0] = cr;
-        o[1] = cg;
-        o[2] = cb;
-        o[3] = b * 0.6 + blade * 0.4;
+        const peb = n(u * 64, v * 64);
+        const fine = n(u * 64 * 3 + 7, v * 64 * 3 + 3);
+        const patch = fbm(n2, u * 8, v * 8, 3) - 0.5;
+        const c = 150 + (peb - 0.5) * 78 + (fine - 0.5) * 34 + patch * 26;
+        o[0] = c * 1.02;
+        o[1] = c * 0.97;
+        o[2] = c * 0.88;
+        o[3] = peb * 0.7 + fine * 0.3;
       },
-      opt(1.4),
+      opt(1.6),
     );
   },
 
@@ -410,30 +398,123 @@ const makers = {
   },
 };
 
-/** cluster of leaves on a transparent card (alpha-tested) */
+/**
+ * Top-down lawn: thousands of short blade strokes over shaded thatch, back-to-front
+ * from dark to light like the real thing. Strokes wrap, so the tile repeats seamlessly.
+ */
+function grassTexture(size, opt) {
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  const ctx = c.getContext("2d");
+  const r = mulberry(103);
+  const n = lattice(101, 8);
+  ctx.fillStyle = "rgb(58,74,34)";
+  ctx.fillRect(0, 0, size, size);
+  ctx.lineCap = "round";
+  const total = Math.round((size * size) / 20);
+  const px = size / 512;
+  for (let i = 0; i < total; i++) {
+    const t = i / total; // 0 = deep in the thatch, 1 = blade tips catching the light
+    const x = r() * size;
+    const y = r() * size;
+    const patch = fbm(n, (x / size) * 8, (y / size) * 8, 3);
+    const ang = (patch - 0.5) * 2.2 + (r() - 0.5) * 2.4;
+    const len = (5 + r() * 11) * px;
+    const lum = 76 + t * 92 + (r() - 0.5) * 36 + (patch - 0.5) * 30;
+    const dry = r() > 0.95 ? 0.26 : 0;
+    ctx.strokeStyle = `rgb(${(lum * (0.8 + dry)) | 0},${lum | 0},${(lum * (0.4 - dry * 0.2)) | 0})`;
+    ctx.lineWidth = (0.9 + r() * 1.3) * px;
+    const dx = Math.cos(ang) * len;
+    const dy = Math.sin(ang) * len;
+    for (const ox of x + dx > size || x + dx < 0 ? [0, x + dx > size ? -size : size] : [0]) {
+      for (const oy of y + dy > size || y + dy < 0 ? [0, y + dy > size ? -size : size] : [0]) {
+        ctx.beginPath();
+        ctx.moveTo(x + ox, y + oy);
+        ctx.lineTo(x + ox + dx, y + oy + dy);
+        ctx.stroke();
+      }
+    }
+  }
+  const o = opt(1.1);
+  let normalMap = null;
+  if (o.normal) {
+    const d = ctx.getImageData(0, 0, size, size).data;
+    const H = new Float32Array(size * size);
+    for (let i = 0; i < H.length; i++) H[i] = d[i * 4 + 1] / 255;
+    normalMap = heightToNormal(H, size, o.normal, o.aniso);
+  }
+  return { map: finish(new THREE.CanvasTexture(c), o.aniso, true), normalMap };
+}
+
+/**
+ * A spray of small leaves on twigs, on a transparent card. Leaves are painted back-to-front
+ * from shaded to sunlit, so one flat card already reads as a little volume of foliage.
+ */
 function leafTexture(size, aniso) {
   const c = document.createElement("canvas");
   c.width = c.height = size;
   const ctx = c.getContext("2d");
   const r = mulberry(121);
-  const count = 64;
+  const mid = size / 2;
+
+  // twigs
+  ctx.strokeStyle = "rgb(58,47,36)";
+  ctx.lineCap = "round";
+  const tips = [];
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * Math.PI * 2 + r() * 0.5;
+    const L = size * (0.26 + r() * 0.16);
+    const bend = (r() - 0.5) * 0.9;
+    const ex = mid + Math.cos(a) * L;
+    const ey = mid + Math.sin(a) * L;
+    const cx = mid + Math.cos(a + bend) * L * 0.55;
+    const cy = mid + Math.sin(a + bend) * L * 0.55;
+    ctx.lineWidth = Math.max(1, size / 150);
+    ctx.beginPath();
+    ctx.moveTo(mid, mid);
+    ctx.quadraticCurveTo(cx, cy, ex, ey);
+    ctx.stroke();
+    tips.push([mid, mid, cx, cy, ex, ey]);
+  }
+
+  const count = 210;
   for (let i = 0; i < count; i++) {
-    const ang = r() * Math.PI * 2;
-    const rad = Math.sqrt(r()) * size * 0.38;
-    const L = size * (0.11 + r() * 0.08);
-    const W = L * (0.34 + r() * 0.14);
-    const g = 78 + r() * 62;
+    const t = i / count;
+    // leaves hang off the twigs, with a few strays filling the gaps
+    let x, y;
+    if (r() < 0.8) {
+      const [x0, y0, cx, cy, x1, y1] = tips[(r() * tips.length) | 0];
+      const k = 0.18 + r() * 0.86;
+      x = (1 - k) * (1 - k) * x0 + 2 * (1 - k) * k * cx + k * k * x1 + (r() - 0.5) * size * 0.1;
+      y = (1 - k) * (1 - k) * y0 + 2 * (1 - k) * k * cy + k * k * y1 + (r() - 0.5) * size * 0.1;
+    } else {
+      const a = r() * Math.PI * 2;
+      const d = Math.sqrt(r()) * size * 0.4;
+      x = mid + Math.cos(a) * d;
+      y = mid + Math.sin(a) * d;
+    }
+    const L = size * (0.062 + r() * 0.05);
+    const W = L * (0.4 + r() * 0.16);
+    const lum = 52 + Math.pow(t, 1.25) * 86 + (r() - 0.5) * 30;
+    const yellow = r() > 0.94 ? 0.22 : 0;
     ctx.save();
-    ctx.translate(size / 2 + Math.cos(ang) * rad, size / 2 + Math.sin(ang) * rad);
+    ctx.translate(x, y);
     ctx.rotate(r() * Math.PI * 2);
-    ctx.fillStyle = `rgb(${(g * 0.66 + r() * 18) | 0},${g | 0},${(g * 0.42) | 0})`;
+    ctx.fillStyle = `rgb(${(lum * (0.7 + yellow) + r() * 10) | 0},${lum | 0},${(lum * (0.36 - yellow * 0.3) + r() * 8) | 0})`;
     ctx.beginPath();
     ctx.moveTo(-L / 2, 0);
-    ctx.quadraticCurveTo(0, -W, L / 2, 0);
-    ctx.quadraticCurveTo(0, W, -L / 2, 0);
+    ctx.quadraticCurveTo(-L * 0.1, -W, L / 2, 0);
+    ctx.quadraticCurveTo(-L * 0.1, W, -L / 2, 0);
     ctx.fill();
-    ctx.strokeStyle = "rgba(190,205,140,0.3)";
-    ctx.lineWidth = Math.max(1, size / 256);
+    // one half of every leaf folds away from the light
+    ctx.fillStyle = "rgba(0,0,0,0.16)";
+    ctx.beginPath();
+    ctx.moveTo(-L / 2, 0);
+    ctx.quadraticCurveTo(-L * 0.1, W, L / 2, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = "rgba(205,215,150,0.28)";
+    ctx.lineWidth = Math.max(0.75, size / 420);
     ctx.beginPath();
     ctx.moveTo(-L / 2, 0);
     ctx.lineTo(L / 2, 0);
@@ -450,9 +531,9 @@ function leafTexture(size, aniso) {
       data[i * 4 + 1] = src[i * 4 + 1];
       data[i * 4 + 2] = src[i * 4 + 2];
     } else {
-      data[i * 4] = 72;
-      data[i * 4 + 1] = 104;
-      data[i * 4 + 2] = 46;
+      data[i * 4] = 66;
+      data[i * 4 + 1] = 92;
+      data[i * 4 + 2] = 38;
     }
     data[i * 4 + 3] = a;
   }
@@ -500,7 +581,10 @@ export async function createTextures(tier, alive = () => true) {
     out[key] = makers[key](tier.tex, opt);
     await tick();
   }
-  out.leaf = { map: leafTexture(Math.min(tier.tex, 256), tier.aniso) };
+  if (!alive()) return out;
+  out.grass = grassTexture(tier.tex, (strength) => ({ normal: tier.normals ? strength : 0, aniso: tier.aniso }));
+  await tick();
+  out.leaf = { map: leafTexture(tier.tex, tier.aniso) };
   out.decal = { map: decalTexture() };
   return out;
 }

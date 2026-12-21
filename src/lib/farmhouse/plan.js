@@ -125,7 +125,7 @@ export const ROOMS = [
     pin: [6.25, -2.15],
     spot: [4.1, -0.45],
     look: dir(4.4, -2.2),
-    light: { color: "#a596ff", intensity: 9.5, pos: [6.0, -2.15] },
+    light: { color: "#c3b6ff", intensity: 120, pos: [6.0, -2.15] },
     doors: [{ to: "lobby", at: [3.5, -0.5] }],
   },
 ];

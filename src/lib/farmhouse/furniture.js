@@ -8,7 +8,7 @@ import { wallGeometry, wallAngle } from "./builder";
  */
 
 export const P = {
-  walnut: "#8a6045",
+  walnut: "#866550",
   walnutDark: "#5d4030",
   oak: "#f0e2cc",
   black: "#18191b",

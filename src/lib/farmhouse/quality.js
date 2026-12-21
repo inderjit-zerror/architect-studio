@@ -4,17 +4,22 @@
  * (the lite tier swaps PBR for Lambert shading and drops the environment map).
  */
 const TIERS = {
+  // no post-processing, Lambert shading, and frames are only drawn when something changes
   low: {
-    name: "low", lite: true, tex: 256, normals: false, aniso: 1, shadow: 1024,
-    dpr: [0.7, 1.25], leaves: 170, leavesFar: 40, farTrees: 8, blades: 0, antialias: true,
+    name: "low", lite: true, post: false, idle: true, tex: 256, normals: false, aniso: 1, shadow: 1024,
+    dpr: [0.7, 1.25], leaves: 210, leavesFar: 50, farTrees: 10, blades: 0, antialias: true, sky: 2,
   },
+  // PBR + half-resolution ambient occlusion
   mid: {
-    name: "mid", lite: false, tex: 512, normals: true, aniso: 4, shadow: 2048,
-    dpr: [0.8, 1.5], leaves: 300, leavesFar: 60, farTrees: 12, blades: 15000, antialias: true,
+    name: "mid", lite: false, post: true, idle: false, tex: 512, normals: true, aniso: 4, shadow: 2048,
+    dpr: [0.7, 1.2], leaves: 400, leavesFar: 80, farTrees: 18, blades: 24000, antialias: true, sky: 3,
+    ao: { halfRes: true, samples: 8, denoise: 6 }, bloom: false,
   },
+  // full-resolution ambient occlusion + bloom
   high: {
-    name: "high", lite: false, tex: 512, normals: true, aniso: 8, shadow: 2048,
-    dpr: [1, 2], leaves: 440, leavesFar: 80, farTrees: 16, blades: 30000, antialias: true,
+    name: "high", lite: false, post: true, idle: false, tex: 512, normals: true, aniso: 8, shadow: 2048,
+    dpr: [1, 1.75], leaves: 600, leavesFar: 110, farTrees: 26, blades: 52000, antialias: true, sky: 4,
+    ao: { halfRes: false, samples: 12, denoise: 6 }, bloom: true,
   },
 };
 

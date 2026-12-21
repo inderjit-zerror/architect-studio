@@ -9,9 +9,9 @@ export const C = {
   roof: "#ffffff",
   stone: "#ffffff",
   oak: "#ffffff",
-  walnut: "#8d6245",
-  deck: "#cdb595",
-  timber: "#b98a5e",
+  walnut: "#8a6850",
+  deck: "#c4b6a0",
+  timber: "#b0947a",
   brass: "#b9975b",
   steel: "#c4c7ca",
   black: "#1a1b1d",
@@ -329,6 +329,20 @@ function buildRoof(b) {
       b.box("matte", [0.7, 0.16, 0.42], [1.7, TOP + 4.3, -0.85], { color: "#2a2a2a" });
     });
 
+    /* ---- rainwater goods: gutters under every eave, vent pipes on the back slope ---- */
+    b.sketch(false, () => {
+      const eaveY = ridgeY - 5.0 * tanM - 0.03;
+      const gut = { color: "#2b2d31" };
+      b.box("matte", [6.6, 0.1, 0.13], [-6.2, eaveY, 5.06], gut);
+      b.box("matte", [6.6, 0.1, 0.13], [6.2, eaveY, 5.06], gut);
+      b.box("matte", [X * 2, 0.1, 0.13], [0, eaveY, -5.06], gut);
+      const eaveW = ridgeW - 2.95 * tanW - 0.03;
+      for (const s of [-1, 1]) b.box("matte", [0.13, 0.1, 2.5], [s * 3.02, eaveW, 5.7], gut);
+      for (const [x, z] of [[-4.2, -2.4], [3.6, -3.1]]) {
+        b.cyl("matte", 0.05, 0.5, [x, ridgeY + z * tanM + 0.32, z], { color: "#3a3c40", seg: 8 });
+      }
+    });
+
     /* ---- ceilings ---- */
     b.box("plaster", [17.8, 0.08, 8.8], [0, TOP + 0.04, 0], { color: "#f6f4ef" });
     b.box("plaster", [4.8, 0.08, 2.1], [0, TOP + 0.04, 5.45], { color: "#f6f4ef" });
@@ -363,6 +377,35 @@ function buildPorch(b) {
       for (let i = 0; i < 14; i++) {
         b.box("wood", [0.055, 0.16, 2.95], [2.95 + i * 0.468, 2.82, 6.08], { color: C.timber, uvRot: true });
       }
+    }),
+  );
+
+  /* ---- the things people add once they move in ---- */
+  b.in("shell", () =>
+    b.sketch(false, () => {
+      // downpipes at the four corners, with a shoe that kicks out over the plinth
+      for (const [x, z, dz] of [[-8.82, 4.66, 1], [8.82, 4.66, 1], [-8.82, -4.66, -1], [8.82, -4.66, -1]]) {
+        b.cyl("matte", 0.038, 2.62, [x, 1.56, z], { color: "#2b2d31", seg: 8 });
+        b.box("matte", [0.08, 0.08, 0.3], [x, 2.9, z + dz * 0.16], { color: "#2b2d31" });
+        b.box("matte", [0.08, 0.08, 0.22], [x, 0.24, z + dz * 0.1], { color: "#2b2d31", rot: [dz * 0.5, 0, 0] });
+      }
+      // festoon lights swagged between the pergola posts
+      const posts = [2.78, 4.88, 6.98, 9.02];
+      for (let i = 0; i < posts.length - 1; i++) {
+        for (let k = 1; k < 6; k++) {
+          const t = k / 6;
+          const x = posts[i] + (posts[i + 1] - posts[i]) * t;
+          const y = 2.5 - Math.sin(t * Math.PI) * 0.16;
+          b.cyl("matte", 0.012, 0.035, [x, y + 0.045, 7.2], { color: "#1c1c1c", seg: 5 });
+          b.sph("glow", 0.028, [x, y, 7.2], { color: "#ffd9a0", seg: 6, segH: 4 });
+        }
+      }
+      // doormat, house number, a condenser round the side
+      b.box("fabric", [0.95, 0.018, 0.52], [0, FLOOR + 0.009, 7.05], { color: "#6a5d4a" });
+      b.box("matte", [0.3, 0.14, 0.012], [1.02, FLOOR + 1.62, 6.612], { color: "#1c1e21" });
+      b.box("matte", [0.86, 0.78, 0.36], [9.36, 0.47, -2.6], { color: "#c9ccce" });
+      b.box("matte", [0.92, 0.08, 0.42], [9.36, 0.04, -2.6], { color: "#8c8a85" });
+      b.cyl("matte", 0.27, 0.012, [9.545, 0.5, -2.6], { color: "#2a2c2e", seg: 18, rot: [0, 0, Math.PI / 2] });
     }),
   );
 }
